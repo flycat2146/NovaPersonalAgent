@@ -105,6 +105,72 @@ class ScheduleWake {
     }
   }
 
+  /// Hands one occurrence of a rule to the OS alarm clock. The alarm posts the
+  /// notice itself, so the reminder still arrives after Android killed the app:
+  /// no engine, no scheduler ownership, no network.
+  static Future<void> armNotice({
+    required String id,
+    required String notif,
+    required String title,
+    required String body,
+    required DateTime at,
+  }) async {
+    try {
+      await channel.invokeMethod<void>('armNotice', {
+        'id': id,
+        'notif': notif,
+        'title': title,
+        'body': body,
+        'at': at.millisecondsSinceEpoch,
+      });
+    } on MissingPluginException {
+      /* Foreground-only test hosts. */
+    } on PlatformException {
+      /* The rule stays durable; the next wake re-arms. */
+    }
+  }
+
+  /// Keeps exactly [keep] armed: every other occurrence is stale.
+  static Future<void> pruneNotices(List<String> keep) async {
+    try {
+      await channel.invokeMethod<void>('pruneNotices', {'keep': keep});
+    } on MissingPluginException {
+      /* Foreground-only test hosts. */
+    } on PlatformException {
+      /* Best effort; the next wake rebuilds the mirror. */
+    }
+  }
+
+  /// Whether the OS will honour exact times, and whether notices can show.
+  /// Null where the host has no such switch: nothing to report there.
+  static Future<({bool exact, bool notifications})?> noticeStatus() async {
+    try {
+      final value = await channel.invokeMapMethod<String, dynamic>(
+        'noticeStatus',
+      );
+      if (value == null) return null;
+      return (
+        exact: value['exact'] == true,
+        notifications: value['notifications'] == true,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Opens the system page for the exact-alarm permission (Android 12+).
+  static Future<void> requestExactAlarms() async {
+    try {
+      await channel.invokeMethod<void>('requestExactAlarms');
+    } on MissingPluginException {
+      /* No such page on this host. */
+    } on PlatformException {
+      /* Denied stays denied: reminders still fire, just not to the minute. */
+    }
+  }
+
   Future<void> release() async {
     if (available) {
       await channel.invokeMethod<void>('release');

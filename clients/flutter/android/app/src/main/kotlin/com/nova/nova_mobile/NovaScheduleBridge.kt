@@ -15,8 +15,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.content.ComponentName
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.FlutterInjector
@@ -100,6 +102,34 @@ object NovaScheduleBridge {
                         post(app, "nova-tasks", "Nova 任务结果", id, TASK_NOTIFICATION, (args["title"] as String).take(120), (args["body"] as String).take(240))
                         result.success(null)
                     }
+                    // Reminders the OS fires by itself; see NovaNoticeAlarm.
+                    "armNotice" -> {
+                        val id = args["id"] as String
+                        require(id.isNotEmpty())
+                        NovaNoticeAlarm.arm(app, id, args["notif"] as String,
+                            ((args["title"] as String?) ?: "Nova").take(120),
+                            ((args["body"] as String?) ?: "").take(240),
+                            (args["at"] as Number).toLong())
+                        result.success(null)
+                    }
+                    "disarmNotice" -> { NovaNoticeAlarm.disarm(app, args["id"] as String); result.success(null) }
+                    "pruneNotices" -> {
+                        NovaNoticeAlarm.prune(app, (args["keep"] as? List<*>)?.filterIsInstance<String>() ?: emptyList())
+                        result.success(null)
+                    }
+                    "noticeStatus" -> result.success(mapOf(
+                        "exact" to NovaNoticeAlarm.exactAllowed(app),
+                        "notifications" to NovaPermissions.granted(app, "notifications"),
+                    ))
+                    "requestExactAlarms" -> {
+                        val current = activity.get()
+                        if (Build.VERSION.SDK_INT >= 31 && current != null) {
+                            try {
+                                current.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + current.packageName)))
+                            } catch (_: Exception) { /* No settings page: the status row stays actionable. */ }
+                        }
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             } catch (_: Exception) { result.error("schedule_unavailable", "Schedule operation unavailable", null) }
@@ -107,15 +137,19 @@ object NovaScheduleBridge {
     }
     private fun notifyWaiting(app: Context) =
         post(app, "nova-schedules", "Nova 定时任务", null, JOB, "Nova 定时任务需要确认", "回到前台继续：打开应用确认后才会执行，未自动批准操作。")
-    private fun post(app: Context, channelId: String, channelName: String, tag: String?, id: Int, title: String, body: String) {
+    /** Posted with the app dead by NovaNoticeReceiver: no engine, no Dart, no network. */
+    fun postNotice(app: Context, tag: String, title: String, body: String) =
+        post(app, "nova-reminders", "Nova 提醒", tag, TASK_NOTIFICATION, title, body, NotificationManager.IMPORTANCE_HIGH)
+    private fun post(app: Context, channelId: String, channelName: String, tag: String?, id: Int, title: String, body: String, importance: Int = NotificationManager.IMPORTANCE_DEFAULT) {
         if (Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return
         val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(channelId, channelName, NotificationManager.IMPORTANCE_DEFAULT))
+        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(channelId, channelName, importance))
         // A task's notification opens that task; Dart reads it with `takeOpened`.
         val open = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (tag != null) open.putExtra(EXTRA_TASK, tag)
         val intent = PendingIntent.getActivity(app, tag?.hashCode() ?: id, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(app, channelId) else Notification.Builder(app)
+            .setPriority(if (importance >= NotificationManager.IMPORTANCE_HIGH) Notification.PRIORITY_HIGH else Notification.PRIORITY_DEFAULT)
         // A task result can quote the reply: the lock screen gets only the channel name.
         val locked = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(app, channelId) else Notification.Builder(app))
             .setSmallIcon(R.drawable.ic_stat_nova).setContentTitle(channelName).setContentText(app.getString(R.string.notice_locked_text)).build()

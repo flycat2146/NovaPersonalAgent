@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart'
     show
         CupertinoButton,
@@ -10,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../agent_core/schedule_tools.dart' show scheduleDefaultAcceptance;
+import '../agent_core/schedule_wake.dart';
 import '../agent_core/scheduled_agent_runner.dart';
 import 'components.dart';
 import 'scheduled_tasks_page.dart' show scheduleRuleText;
@@ -73,10 +76,91 @@ class LocalSchedulesPage extends StatefulWidget {
   State<LocalSchedulesPage> createState() => _LocalSchedulesPageState();
 }
 
-class _LocalSchedulesPageState extends State<LocalSchedulesPage> {
+class _LocalSchedulesPageState extends State<LocalSchedulesPage>
+    with WidgetsBindingObserver {
   String t(String zh, String en) => widget.language == 'zh' ? zh : en;
   String? error;
   bool busy = false;
+  bool? exactAlarms;
+  bool? noticesAllowed;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadNoticeStatus());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_loadNoticeStatus());
+  }
+
+  /// Exact-alarm and notification state: a reminder that cannot ring is
+  /// explained here rather than looking broken. Nulls on hosts without either.
+  Future<void> _loadNoticeStatus() async {
+    final status = await ScheduleWake.noticeStatus();
+    if (status == null || !mounted) return;
+    setState(() {
+      exactAlarms = status.exact;
+      noticesAllowed = status.notifications;
+    });
+  }
+
+  /// Null when the OS is willing; otherwise the one row worth acting on.
+  Widget? _noticeWarning() {
+    final blocked = noticesAllowed == false;
+    if (!blocked && exactAlarms != false) return null;
+    return NovaCard(
+      key: const ValueKey('schedule.notice-warning'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            blocked
+                ? t(
+                    '通知被关掉了，到点不会响',
+                    'Notifications are off, so reminders stay silent',
+                  )
+                : t(
+                    '精确提醒没开，到点可能晚一些',
+                    'Exact reminders are off, so notices may arrive late',
+                  ),
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            blocked
+                ? t(
+                    '在系统设置里允许近侧发送通知，提醒才能弹出来。',
+                    'Allow NearSide notifications in system settings so reminders can appear.',
+                  )
+                : t(
+                    'Android 12 起需要单独允许“闹钟和提醒”，否则系统会合并推送时间。',
+                    'Android 12+ asks per app for alarms and reminders; without it the system batches them.',
+                  ),
+            style: TextStyle(color: Nova.secondary, fontSize: 13),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              onPressed: () => blocked
+                  ? ScheduleWake.requestNotifications()
+                  : ScheduleWake.requestExactAlarms(),
+              child: Text(t('去设置', 'Open settings')),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _result(Map<String, dynamic> run) async {
     final text = await widget.runner.result(run['run_id']);
     if (!mounted) return;
@@ -238,6 +322,7 @@ class _LocalSchedulesPageState extends State<LocalSchedulesPage> {
       final list = ListView(
         padding: const EdgeInsets.only(top: 8, bottom: 32),
         children: [
+          ?_noticeWarning(),
           if (items.isEmpty) ?examples,
           if (approval != null)
             NovaCard(

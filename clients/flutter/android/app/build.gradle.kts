@@ -146,7 +146,12 @@ dependencies {
     testImplementation("org.json:json:20250107")
 }
 
+// A branch build can package the app without the internal Linux runtime when the
+// terminal is not what is being tried: the native libs and rootfs are absent, so
+// workspace features fail closed at runtime instead of at packaging time.
+val skipLinuxRuntime = providers.gradleProperty("novaAndroidSkipLinuxRuntime").orNull == "true"
 val verifyLinuxRuntime by tasks.registering {
+    onlyIf { !skipLinuxRuntime }
     doLast {
         require(linuxRuntime != null) { "Run tool/linux/android/build_runtime.py in an isolated internal build directory and set NOVA_ANDROID_LINUX_RUNTIME" }
         listOf("jniLibs/arm64-v8a/libproot.so", "jniLibs/arm64-v8a/libproot-loader.so", "jniLibs/arm64-v8a/libnova-exec.so", "assets/nova-linux/rootfs.tgz", "assets/nova-linux/rootfs.sha256").forEach {

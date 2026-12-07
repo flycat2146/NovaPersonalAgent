@@ -61,6 +61,11 @@ class ScheduledAgentRunner extends ChangeNotifier with WidgetsBindingObserver {
   final ScheduleWake? _nativeWake;
   final bool headless;
   bool? _configured;
+
+  /// Occurrences per rule handed to the OS alarm clock. Eight covers a daily
+  /// rule for over a week and a weekly one for two months without any wake.
+  static const noticeHorizon = 8;
+  Future<void>? _armInFlight;
   Future<String> result(String runId) async {
     repository.run(runId); // Reject arbitrary storage-key reads.
     final raw = await SecureContextPersistence(
@@ -147,6 +152,7 @@ class ScheduledAgentRunner extends ChangeNotifier with WidgetsBindingObserver {
             Future.value(),
       );
     }
+    unawaited(armNotices());
     if (!_disposed) notifyListeners();
   }
 
@@ -154,7 +160,58 @@ class ScheduledAgentRunner extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = !headless && state == AppLifecycleState.resumed;
     if (!foreground) _onBackground?.call();
-    if (foreground) unawaited(wake());
+    if (foreground) {
+      unawaited(wake());
+      unawaited(armNotices());
+    }
+  }
+
+  /// Arms OS alarms for the coming occurrences, so a reminder arrives even when
+  /// Android killed the app. Each alarm posts a fixed notice; a run's own result
+  /// replaces it later under the same notification tag.
+  Future<void> armNotices() {
+    if (_nativeWake == null ||
+        _disposed ||
+        SpaceStorage.active?.mode == SpaceMode.client) {
+      return Future.value();
+    }
+    return _armInFlight ??= _armNotices().whenComplete(
+      () => _armInFlight = null,
+    );
+  }
+
+  Future<void> _armNotices() async {
+    final keep = <String>[];
+    for (final item in repository.items) {
+      if (item['enabled'] != true) continue;
+      final rule = Map<String, dynamic>.from(item['rule'] as Map);
+      final raw = item['title'];
+      final name = raw is String && raw.trim().isNotEmpty
+          ? raw.trim()
+          : spaceText('定时任务', 'Scheduled task');
+      var after = repository.now().toUtc();
+      for (var i = 0; i < noticeHorizon; i++) {
+        // Android rejects the 501st alarm per app; stay under it with margin.
+        if (keep.length >= 400) break;
+        final slot = await repository.clock.next(rule, after);
+        if (slot == null) break;
+        final at = DateTime.parse(slot['scheduled_at'] as String);
+        final id = '${item['id']}@${slot['slot_key']}';
+        keep.add(id);
+        await ScheduleWake.armNotice(
+          id: id,
+          notif: item['id'] as String,
+          title: spaceText('提醒：$name', 'Reminder: $name'),
+          body: spaceText(
+            '${slot['local_date']} ${slot['local_time']} 到点了',
+            'Due at ${slot['local_date']} ${slot['local_time']}',
+          ),
+          at: at,
+        );
+        after = at;
+      }
+    }
+    await ScheduleWake.pruneNotices(keep);
   }
 
   Future<void> wake() {
