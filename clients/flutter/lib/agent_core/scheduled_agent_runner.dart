@@ -189,6 +189,10 @@ class ScheduledAgentRunner extends ChangeNotifier with WidgetsBindingObserver {
       final name = raw is String && raw.trim().isNotEmpty
           ? raw.trim()
           : spaceText('定时任务', 'Scheduled task');
+      final goal = item['goal'] is String
+          ? (item['goal'] as String).trim()
+          : '';
+      final reminder = item['reminder'] == true;
       var after = repository.now().toUtc();
       for (var i = 0; i < noticeHorizon; i++) {
         // Android rejects the 501st alarm per app; stay under it with margin.
@@ -201,11 +205,17 @@ class ScheduledAgentRunner extends ChangeNotifier with WidgetsBindingObserver {
         await ScheduleWake.armNotice(
           id: id,
           notif: item['id'] as String,
-          title: spaceText('提醒：$name', 'Reminder: $name'),
-          body: spaceText(
-            '${slot['local_date']} ${slot['local_time']} 到点了',
-            'Due at ${slot['local_date']} ${slot['local_time']}',
-          ),
+          // A reminder shows the words the user asked to be reminded of; a
+          // task only needs to say what is due.
+          title: reminder && goal.isNotEmpty
+              ? goal
+              : spaceText('提醒：$name', 'Reminder: $name'),
+          body: reminder
+              ? '${slot['local_date']} ${slot['local_time']}'
+              : spaceText(
+                  '${slot['local_date']} ${slot['local_time']} 到点了',
+                  'Due at ${slot['local_date']} ${slot['local_time']}',
+                ),
           at: at,
         );
         after = at;

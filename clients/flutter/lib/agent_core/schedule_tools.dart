@@ -33,6 +33,7 @@ const scheduleToolDefinitions = [
         'maxItems': 7,
         'items': {'type': 'integer'},
       },
+      'reminder': {'type': 'boolean'},
       'life': {'type': 'boolean'},
       'web': {'type': 'boolean'},
       'workspace': {'type': 'boolean'},
@@ -67,7 +68,7 @@ const scheduleToolDescriptions = {
   'schedule.list':
       'List the scheduled tasks this phone runs on its own (id, title, when, enabled). Use before pausing or deleting one.',
   'schedule.create':
-      'Create a task this phone runs on its own at a set time, for requests such as 每天早上 8 点告诉我天气 or 每周五下午整理这周做了什么. title is a short name; goal is what to do each time, in the user\'s words, as one instruction to an agent that will run without the user. kind is once (needs date YYYY-MM-DD), daily, or weekly (needs weekdays, 1 = Monday ... 7 = Sunday); time is HH:mm in the phone\'s own time zone. Set life when it needs the user\'s Nova items, web when it needs to read web pages, workspace when it needs workspace files or commands. permission read_only (default) changes nothing; confirm may change things but asks first each time. If the time or day is unclear, ask in chat first. The user confirms the details on screen before it is saved, so do not ask for confirmation in chat.',
+      'Create something this phone does on its own at a set time. title is a short name; kind is once (needs date YYYY-MM-DD), daily, or weekly (needs weekdays, 1 = Monday ... 7 = Sunday); time is HH:mm in the phone\'s own time zone. For a plain reminder such as 提醒我 3 点交报销, remind me to call the dentist at 9, or 每天 8 点提醒我吃药, set reminder true and put the words to show in goal: the phone then posts its own notification at that time, even with Nova closed, and no model runs. Otherwise goal is what to do each time, in the user\'s words, as one instruction to an agent that will run without the user, as in 每天早上 8 点告诉我天气 or 每周五下午整理这周做了什么; set life when it needs the user\'s Nova items, web when it needs to read web pages, workspace when it needs workspace files or commands. permission read_only (default) changes nothing; confirm may change things but asks first each time. A reminder never belongs in the system Calendar. If the time or day is unclear, ask in chat first. The user confirms the details on screen before it is saved, so do not ask for confirmation in chat.',
   'schedule.set_enabled':
       'Pause (enabled false) or resume (enabled true) one scheduled task by its id from schedule_list. The user confirms a resume on screen.',
   'schedule.delete':
@@ -115,16 +116,21 @@ Map<String, dynamic> scheduleInputFromTool(
   if (kind == 'weekly' && weekdays.isEmpty) {
     throw StateError('invalid_schedule_weekdays');
   }
+  // A reminder only notifies: no agent, no tools, so no context or permission.
+  final reminder = args['reminder'] == true;
   return {
     'title': (args['title'] as String).trim(),
     'goal': (args['goal'] as String).trim(),
     'acceptance': scheduleDefaultAcceptance,
+    if (reminder) 'reminder': true,
     'context': {
-      'life': args['life'] == true,
-      'web': args['web'] == true,
-      'workspace': args['workspace'] == true,
+      'life': !reminder && args['life'] == true,
+      'web': !reminder && args['web'] == true,
+      'workspace': !reminder && args['workspace'] == true,
     },
-    'permission': args['permission'] == 'confirm' ? 'confirm' : 'read_only',
+    'permission': !reminder && args['permission'] == 'confirm'
+        ? 'confirm'
+        : 'read_only',
     'rule': {
       'kind': kind,
       'timezone': timezone,
@@ -167,10 +173,12 @@ Future<Map<String, dynamic>> runScheduleTool(
           ],
         };
       case 'schedule.create':
-        final model = await runner.models.read();
+        final reminder = args['reminder'] == true;
+        // A reminder runs no model, so it needs no cloud model to be chosen.
+        final model = reminder ? null : await runner.models.read();
         // The on-device model answers in the foreground only; a schedule
         // runs unattended, so it binds the cloud model in use now.
-        if (model == null || model.isLocal) {
+        if (!reminder && (model == null || model.isLocal)) {
           return {
             ..._refused('cloud_model_required'),
             'message':
@@ -181,12 +189,15 @@ Future<Map<String, dynamic>> runScheduleTool(
           args,
           await repository.clock.localTimezone(),
         );
-        input['provider'] = '${model.endpoint}|${model.model}';
+        if (model != null) {
+          input['provider'] = '${model.endpoint}|${model.model}';
+        }
         final created = await repository.create(input);
         return {
           'status': 'created',
           'id': created['id'],
           'next_run': created['next_slot'],
+          if (reminder) 'reminder': true,
         };
       case 'schedule.set_enabled':
         final found = item(args['id']);

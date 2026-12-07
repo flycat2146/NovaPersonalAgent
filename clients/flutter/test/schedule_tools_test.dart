@@ -22,6 +22,12 @@ class _Settings extends ModelSettings {
   );
 }
 
+/// A phone with no model chosen: a reminder must still be savable.
+class _NoModel extends ModelSettings {
+  @override
+  Future<ModelConfiguration?> read() async => null;
+}
+
 const _morning = {
   'title': '早间简报',
   'goal': '看看今天的日程和天气，用三句话告诉我',
@@ -247,6 +253,58 @@ void main() {
     );
     expect(before['data']['items'], hasLength(1));
     expect(after['data']['items'], isEmpty);
+  });
+
+  test('a reminder is a notification, not a task', () async {
+    final input = scheduleInputFromTool({
+      'title': '交报销',
+      'goal': '18:00 前把报销单交了',
+      'kind': 'once',
+      'date': '2026-01-01',
+      'time': '08:00',
+      'reminder': true,
+      'life': true,
+      'permission': 'confirm',
+    }, 'UTC');
+    expect(input['reminder'], isTrue);
+    // Nothing runs, so nothing it could read, change or ask about.
+    expect(input['context'], {'life': false, 'web': false, 'workspace': false});
+    expect(input['permission'], 'read_only');
+  });
+
+  test('a reminder is saved without a model and claims no run', () async {
+    var now = DateTime.utc(2026, 1, 1, 7);
+    final repository = ScheduleRepository(
+      MemoryLifePersistence(),
+      deviceId: 'phone',
+      clock: ScheduleClock(),
+      now: () => now,
+    );
+    await repository.open();
+    addTearDown(repository.dispose);
+    final life = LifeHost(
+      repository: LocalLife(MemoryLifePersistence()),
+      backgroundReader: true,
+    );
+    await life.open();
+    addTearDown(life.dispose);
+    final runner = ScheduledAgentRunner(repository, life, _NoModel());
+    addTearDown(runner.dispose);
+    final created = await runScheduleTool(runner, 'schedule.create', {
+      'title': '交报销',
+      'goal': '18:00 前把报销单交了',
+      'kind': 'once',
+      'date': '2026-01-01',
+      'time': '08:00',
+      'reminder': true,
+    });
+    expect(created['status'], 'created');
+    expect(repository.items.single['reminder'], isTrue);
+    expect(repository.items.single.containsKey('provider'), isFalse);
+    // Due time passes: the OS alarm already notified, so there is nothing to run.
+    now = DateTime.utc(2026, 1, 1, 8, 1);
+    expect(await repository.claimDue(), isEmpty);
+    expect(repository.runs, isEmpty);
   });
 
   test('without the scheduler the tools say so', () async {

@@ -165,10 +165,21 @@ class ScheduleRepository extends ChangeNotifier {
       'provider',
       'context',
       'permission',
+      'reminder',
     }).isNotEmpty) {
       throw StateError('invalid_schedule');
     }
-    for (final field in ['title', 'goal', 'acceptance', 'provider']) {
+    // A reminder only notifies, so it binds no model and runs nothing.
+    final reminder = input['reminder'] == true;
+    if (input.containsKey('reminder') && input['reminder'] is! bool) {
+      throw StateError('invalid_schedule');
+    }
+    for (final field in [
+      'title',
+      'goal',
+      'acceptance',
+      if (!reminder) 'provider',
+    ]) {
       if (input[field] is! String ||
           (input[field] as String).trim().isEmpty ||
           (input[field] as String).length > 8000) {
@@ -322,6 +333,9 @@ class ScheduleRepository extends ChangeNotifier {
       item['missed_count'] = (item['missed_count'] as int) + due.missed;
       item['dst_gap_count'] = (item['dst_gap_count'] as int) + due.gaps.length;
       if (due.latest == null) continue;
+      // A reminder is only a notification: its OS alarm already fired, so
+      // there is nothing to execute and no run to keep.
+      if (item['reminder'] == true) continue;
       // Epoch is intentionally absent: a relationship change is not a new slot.
       final id = lifeFingerprint({
         'owner': deviceId,
