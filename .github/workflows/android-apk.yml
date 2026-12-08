@@ -16,11 +16,13 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 50
     env:
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
-      # Shared runner IPs get 429 from Maven Central; make Gradle back off and retry.
-      GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=8 -Dorg.gradle.internal.repository.initial.backoff=2000
+      # Shared runner IPs get 429 from Maven Central. Retry briefly, never for
+      # the twenty minutes a high attempt count costs, because the mirror below
+      # is what actually solves it.
+      GRADLE_OPTS: -Dorg.gradle.internal.repository.max.tentatives=3 -Dorg.gradle.internal.repository.initial.backoff=1000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -37,6 +39,25 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.1.0'
+      # Maven Central rate-limits this runner pool (HTTP 429). Google publishes a
+      # complete mirror of it; putting that first keeps every build resolvable.
+      - name: Point Gradle at a Maven Central mirror
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/nova-central-mirror.gradle" <<'SCRIPT'
+          def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+          gradle.settingsEvaluated { settings ->
+            def add = { repos ->
+              repos.maven { url mirror; name 'NovaCentralMirror' }
+              repos.removeIf { repo ->
+                repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+                  repo.url.toString().contains('repo.maven.apache.org')
+              }
+            }
+            add(settings.pluginManagement.repositories)
+            try { add(settings.dependencyResolutionManagement.repositories) } catch (Exception ignored) { }
+          }
+          SCRIPT
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: 3.44.6
@@ -58,12 +79,11 @@ jobs:
           # The Linux terminal runtime is internal; this trial build omits it.
           ORG_GRADLE_PROJECT_novaAndroidSkipLinuxRuntime: 'true'
         run: |
-          # Shared runner IPs get 429 from Maven Central: retry, but only on resolution failures.
           build() {
-            for attempt in 1 2 3; do
+            for attempt in 1 2; do
               flutter build apk "$@" && return 0
-              echo "$* attempt $attempt failed; retrying in $((attempt * 45))s"
-              sleep $((attempt * 45))
+              echo "$* attempt $attempt failed; retrying in 20s"
+              sleep 20
             done
             return 1
           }
