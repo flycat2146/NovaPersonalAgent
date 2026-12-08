@@ -47,15 +47,14 @@ jobs:
           cat > "$HOME/.gradle/init.d/nova-central-mirror.gradle" <<'SCRIPT'
           def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
           gradle.settingsEvaluated { settings ->
-            def add = { repos ->
-              repos.maven { url mirror; name 'NovaCentralMirror' }
-              repos.removeIf { repo ->
-                repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
-                  repo.url.toString().contains('repo.maven.apache.org')
-              }
-            }
-            add(settings.pluginManagement.repositories)
-            try { add(settings.dependencyResolutionManagement.repositories) } catch (Exception ignored) { }
+            // Added, never substituted: the plugin portal and google() must stay
+            // reachable, or plugin markers disappear from the search list.
+            try {
+              settings.pluginManagement.repositories.maven { url mirror; name 'NovaCentralMirror' }
+            } catch (Exception ignored) { }
+            try {
+              settings.dependencyResolutionManagement.repositories.maven { url mirror; name 'NovaCentralMirror' }
+            } catch (Exception ignored) { }
           }
           SCRIPT
       - uses: subosito/flutter-action@v2
@@ -78,6 +77,8 @@ jobs:
         env:
           # The Linux terminal runtime is internal; this trial build omits it.
           ORG_GRADLE_PROJECT_novaAndroidSkipLinuxRuntime: 'true'
+          # llama.cpp is a long C++ cross-compile; this trial build leaves it out.
+          ORG_GRADLE_PROJECT_novaAndroidSkipLocalAi: 'true'
         run: |
           build() {
             for attempt in 1 2; do

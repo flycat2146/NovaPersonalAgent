@@ -4,6 +4,12 @@ plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
 }
+// A build that never runs the on-device model can leave llama.cpp uncompiled:
+// LlmEngine already fails closed with engine_unavailable when its native library
+// is absent, so chat on a cloud model is unaffected. The APK then carries no
+// local inference at all.
+val skipLocalAi = providers.gradleProperty("novaAndroidSkipLocalAi").orNull == "true"
+
 android {
     namespace = "com.nova.nova_local_ai"
     compileSdk = 36
@@ -13,21 +19,25 @@ android {
         minSdk = 24
         ndk { abiFilters += "arm64-v8a" }
         consumerProguardFiles("consumer-rules.pro")
-        externalNativeBuild {
-            cmake {
-                arguments += listOf("-DANDROID_STL=c++_shared", "-DCMAKE_BUILD_TYPE=Release")
-                // A local llama.cpp checkout instead of the pinned download (same release), for offline builds.
-                providers.gradleProperty("novaLlamaCppSource").orNull?.let { arguments += "-DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP=$it" }
+        if (!skipLocalAi) {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DANDROID_STL=c++_shared", "-DCMAKE_BUILD_TYPE=Release")
+                    // A local llama.cpp checkout instead of the pinned download (same release), for offline builds.
+                    providers.gradleProperty("novaLlamaCppSource").orNull?.let { arguments += "-DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP=$it" }
+                }
             }
         }
     }
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-            // The CMake/Ninja staging directory (default `.cxx` in this checkout); give each concurrent build its
-            // own, outside the checkout, so they never share objects or Ninja state.
-            providers.gradleProperty("novaNativeBuildDir").orNull?.let { buildStagingDirectory = file(it) }
+    if (!skipLocalAi) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+                // The CMake/Ninja staging directory (default `.cxx` in this checkout); give each concurrent build its
+                // own, outside the checkout, so they never share objects or Ninja state.
+                providers.gradleProperty("novaNativeBuildDir").orNull?.let { buildStagingDirectory = file(it) }
+            }
         }
     }
     // ggml-opencl links against a libOpenCL.so built only for linking; the phone's own driver library
