@@ -47,14 +47,14 @@ jobs:
           cat > "$HOME/.gradle/init.d/nova-central-mirror.gradle" <<'SCRIPT'
           def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
           gradle.settingsEvaluated { settings ->
-            // Added, never substituted: the plugin portal and google() must stay
-            // reachable, or plugin markers disappear from the search list.
-            try {
-              settings.pluginManagement.repositories.maven { url mirror; name 'NovaCentralMirror' }
-            } catch (Exception ignored) { }
-            try {
-              settings.dependencyResolutionManagement.repositories.maven { url mirror; name 'NovaCentralMirror' }
-            } catch (Exception ignored) { }
+            // Only ever an addition to a list that already has entries. An empty
+            // pluginManagement list means Gradle's implicit plugin portal, and
+            // adding one repository there would switch that fallback off.
+            [settings.pluginManagement.repositories, settings.dependencyResolutionManagement.repositories].each { repos ->
+              try {
+                if (!repos.isEmpty()) repos.maven { url mirror; name 'NovaCentralMirror' }
+              } catch (Exception ignored) { }
+            }
           }
           SCRIPT
       - uses: subosito/flutter-action@v2
@@ -74,12 +74,11 @@ jobs:
         run: flutter analyze --no-pub
       - name: Build APKs
         working-directory: clients/flutter
-        env:
-          # The Linux terminal runtime is internal; this trial build omits it.
-          ORG_GRADLE_PROJECT_novaAndroidSkipLinuxRuntime: 'true'
-          # llama.cpp is a long C++ cross-compile; this trial build leaves it out.
-          ORG_GRADLE_PROJECT_novaAndroidSkipLocalAi: 'true'
         run: |
+          # gradle.properties, not an ORG_GRADLE_PROJECT_ environment variable: a
+          # reused daemon keeps the properties it started with.
+          grep -q novaAndroidSkipLinuxRuntime android/gradle.properties ||
+            printf '\nnovaAndroidSkipLinuxRuntime=true\n' >> android/gradle.properties
           build() {
             for attempt in 1 2; do
               flutter build apk "$@" && return 0
